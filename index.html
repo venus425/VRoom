@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>纯净语音房间（专业版）</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{background:#141419;color:#e6e6e6;font-family:system-ui;padding:20px;}
+  .app{max-width:1000px;margin:0 auto;display:grid;grid-template-columns:260px 1fr;gap:20px;}
+  .side{background:#1e1f2e;border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:16px;}
+  .main{background:#1e1f2e;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:18px;}
+  .card{background:#27283a;border-radius:10px;padding:12px;}
+  .title{font-size:16px;font-weight:600;margin-bottom:10px;color:#fff;}
+  .btn{padding:8px 12px;border-radius:8px;border:none;background:#316ff6;color:#fff;cursor:pointer;font-size:14px;}
+  .btn-green{background:#2ea96b;}
+  .btn-red{background:#e53e3e;}
+  .btn-orange{background:#dd6b20;}
+  .btn:disabled{opacity:0.5;cursor:not-allowed;}
+  input,select{padding:8px 10px;border-radius:8px;border:none;background:#2d2e44;color:#fff;width:100%;margin-bottom:8px;}
+  .room-item{padding:10px;border-radius:8px;background:#2d2e44;margin-bottom:8px;cursor:pointer;}
+  .room-item.active{background:#316ff6;}
+  .user-item{display:flex;justify-content:space-between;align-items:center;padding:10px;border-radius:8px;background:#2d2e44;margin-bottom:8px;}
+  .user-guest{border-left:3px solid #718096;}
+  .user-member{border-left:3px solid #318ff6;}
+  .user-admin{border-left:3px solid #dd6b20;}
+  .mic-item{padding:10px;border-radius:8px;background:#2d2e44;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;}
+  .mic-speaking{background:#316ff6;}
+  .tip{color:#a0aec0;font-size:13px;}
+  .flex-row{display:flex;gap:8px;align-items:center;}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="side">
+    <div>
+      <div class="title">我的信息</div>
+      <input id="nickname" placeholder="请设置你的昵称" type="text" />
+      <div class="tip">修改后点保存</div>
+      <button class="btn" onclick="saveNick()">保存昵称</button>
+    </div>
+
+    <div>
+      <div class="title">房间管理</div>
+      <input id="roomInput" placeholder="输入房间名" value="chat101" />
+      <button class="btn btn-green" onclick="createRoom()">创建房间</button>
+      <div id="roomList" class="card" style="max-height:220px;overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="flex-row" style="justify-content:space-between;">
+      <div><b>当前房间：</b><span id="currentRoomName">chat101</span></div>
+      <div>
+        <button class="btn" id="btnJoin" onclick="joinRoom()">进入房间</button>
+        <button class="btn btn-red" id="btnLeave" onclick="leaveRoom()" disabled>离开房间</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title">麦序队列</div>
+      <div id="micList"></div>
+      <div class="flex-row" style="margin-top:10px;">
+        <button class="btn" id="btnMicUp" disabled onclick="micUp()">上麦</button>
+        <button class="btn" id="btnMicDown" disabled onclick="micDown()">下麦</button>
+        <button class="btn btn-orange" id="btnAdminMic" disabled onclick="kickFirstMic()">管理员踢当前麦</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title">在线用户（管理员可设置权限）</div>
+      <div id="userList"></div>
+    </div>
+
+    <div class="tip" id="statusTip">准备就绪，请先设置昵称再进入房间</div>
+  </div>
+</div>
+
+<script>
+// 全局状态
+let user = {
+  uid: Math.random().toString(36).slice(2,10),
+  nick: "游客",
+  role: "guest", // guest / member / admin
+  inRoom: false
+};
+let currentRoom = "chat101";
+let roomList = ["chat101"];
+let userList = [];
+let micQueue = [];
+let localStream = null;
+
+// 初始化
+renderRoomList();
+refreshStatus();
+
+// 保存昵称
+function saveNick() {
+  let val = document.getElementById("nickname").value.trim();
+  if(val) user.nick = val;
+  refreshUserList();
+  setTip("昵称已保存：" + user.nick);
+}
+
+// 房间列表
+function renderRoomList() {
+  let dom = roomList.map(r => `
+    <div class="room-item ${r===currentRoom?'active':''}" onclick="switchRoom('${r}')">${r}</div>
+  `).join('');
+  document.getElementById("roomList").innerHTML = dom;
+}
+function createRoom() {
+  let r = document.getElementById("roomInput").value.trim();
+  if(r && !roomList.includes(r)) {
+    roomList.push(r);
+    renderRoomList();
+  }
+}
+function switchRoom(r) {
+  currentRoom = r;
+  document.getElementById("currentRoomName").innerText = r;
+  renderRoomList();
+}
+
+// 进出房间
+async function joinRoom() {
+  if(user.inRoom) return;
+  if(user.nick === "游客") return setTip("请先设置昵称");
+
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({audio:true});
+    user.inRoom = true;
+    user.role = user.uid === roomList[0] ? "admin" : "guest";
+    userList = [user];
+
+    refreshBtn();
+    refreshUserList();
+    refreshMicList();
+    setTip(`已进入房间：${currentRoom}`);
+  } catch(e) {
+    setTip("请允许麦克风权限");
+  }
+}
+function leaveRoom() {
+  if(localStream) localStream.getTracks().forEach(t=>t.stop());
+  user.inRoom = false;
+  userList = [];
+  micQueue = [];
+  localStream = null;
+  refreshBtn();
+  refreshUserList();
+  refreshMicList();
+  setTip("已离开房间");
+}
+
+// 麦序
+function micUp() {
+  if(!user.inRoom || user.role==="guest") return;
+  if(!micQueue.includes(user.uid)) micQueue.push(user.uid);
+  refreshMicList();
+}
+function micDown() {
+  micQueue = micQueue.filter(id => id !== user.uid);
+  refreshMicList();
+}
+function kickFirstMic() {
+  if(user.role!=="admin") return;
+  if(micQueue.length>0) micQueue.shift();
+  refreshMicList();
+}
+
+// 管理员设置权限
+function setUserRole(uid, role) {
+  if(user.role!=="admin") return;
+  let u = userList.find(x=>x.uid===uid);
+  if(u) u.role = role;
+  refreshUserList();
+}
+
+// 渲染
+function refreshBtn() {
+  let isAdmin = user.role === "admin";
+  let canTalk = user.role === "admin" || user.role === "member";
+  document.getElementById("btnJoin").disabled = user.inRoom;
+  document.getElementById("btnLeave").disabled = !user.inRoom;
+  document.getElementById("btnMicUp").disabled = !user.inRoom || !canTalk;
+  document.getElementById("btnMicDown").disabled = !user.inRoom || !canTalk;
+  document.getElementById("btnAdminMic").disabled = !user.inRoom || !isAdmin;
+}
+function refreshUserList() {
+  let dom = userList.map(u => `
+    <div class="user-item user-${u.role}">
+      <span>${u.nick} (${u.role})</span>
+      ${user.role==='admin' ? `
+        <div class="flex-row">
+          <button class="btn" style="padding:4px 6px;font-size:12px" onclick="setUserRole('${u.uid}','guest')">设游客</button>
+          <button class="btn btn-green" style="padding:4px 6px;font-size:12px" onclick="setUserRole('${u.uid}','member')">设会员</button>
+          <button class="btn btn-orange" style="padding:4px 6px;font-size:12px" onclick="setUserRole('${u.uid}','admin')">设管理</button>
+        </div>
+      ` : ''}
+    </div>
+  `).join('');
+  document.getElementById("userList").innerHTML = dom || '<div class="user-item">暂无在线用户</div>';
+}
+function refreshMicList() {
+  let dom = micQueue.map((id,i) => {
+    let u = userList.find(x=>x.uid===id);
+    let name = u ? u.nick : "未知用户";
+    return `
+      <div class="mic-item ${i===0?'mic-speaking':''}">
+        <span>${name} ${i===0?'（正在说话）':''}</span>
+      </div>
+    `;
+  }).join('');
+  document.getElementById("micList").innerHTML = dom || '<div class="mic-item">麦序为空</div>';
+}
+function setTip(msg) {
+  document.getElementById("statusTip").innerText = msg;
+}
+function refreshStatus() {
+  refreshBtn();
+  refreshUserList();
+  refreshMicList();
+}
+</script>
+</body>
+</html>
